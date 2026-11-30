@@ -1,0 +1,20 @@
+{
+  "name": "devsecops-node-pipeline",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "description": "Hardened Node.js/TypeScript API with automated SAST (Semgrep), secret scanning (Gitleaks), container/dependency scanning (Trivy), and security tests.",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/server.js",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.4"
+  }
+}

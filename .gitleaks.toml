@@ -1,0 +1,13 @@
+title = "DevSecOps pipeline Gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow placeholder env template and synthetic test fixture key"
+paths = [
+  '''^\.env\.example$''',
+]
+regexes = [
+  '''test-only-api-key-not-used-in-prod-123456''',
+]

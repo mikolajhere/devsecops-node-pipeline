@@ -1,0 +1,44 @@
+stages:
+  - test
+  - security
+  - container
+
+unit_and_security_tests:
+  stage: test
+  image: node:22.15.0-alpine
+  script:
+    - corepack enable
+    - pnpm install --frozen-lockfile
+    - pnpm run typecheck
+    - pnpm test
+
+secret_scan_gitleaks:
+  stage: security
+  image:
+    name: ghcr.io/gitleaks/gitleaks:latest
+    entrypoint: [""]
+  script:
+    - gitleaks detect --source . --config .gitleaks.toml --verbose
+
+sast_semgrep:
+  stage: security
+  image: semgrep/semgrep:latest
+  script:
+    - semgrep scan --error --config .semgrep/custom-rules.yml --config p/typescript --config p/nodejs --exclude examples src
+
+trivy_fs_and_dockerfile:
+  stage: security
+  image:
+    name: aquasec/trivy:latest
+    entrypoint: [""]
+  script:
+    - trivy fs --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 1 .
+
+container_build_and_scan:
+  stage: container
+  image: docker:27
+  services:
+    - docker:27-dind
+  script:
+    - docker build -t "$CI_PROJECT_NAME:$CI_COMMIT_SHORT_SHA" .
+    - docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$CI_PROJECT_NAME:$CI_COMMIT_SHORT_SHA"
