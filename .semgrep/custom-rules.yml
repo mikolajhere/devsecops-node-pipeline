@@ -40,8 +40,8 @@ rules:
     severity: ERROR
     message: Potential SQL injection via template literal or string concatenation; use parameterized queries.
     pattern-either:
-      - pattern: $DB.query(`SELECT ... ${$X} ...`)
-      - pattern: $DB.query("SELECT " + $X)
+      - pattern: $DB.query(`...${$X}...`)
+      - pattern: $DB.query($A + $B)
     metadata:
       cwe: "CWE-89"
       owasp: "A03:2021 - Injection"

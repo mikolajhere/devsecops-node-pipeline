@@ -5,9 +5,9 @@ stages:
 
 unit_and_security_tests:
   stage: test
-  image: node:22.15.0-alpine
+  image: node:22-alpine
   script:
-    - corepack enable
+    - npm install -g pnpm@12.21.0
     - pnpm install --frozen-lockfile
     - pnpm run typecheck
     - pnpm test
