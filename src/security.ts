@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 export interface RateLimitConfig {
   maxRequests: number;
   windowMs: number;
+  maxEntries?: number;
 }
 
 export interface RateLimitResult {
@@ -31,15 +32,51 @@ export function verifyApiKey(provided: string | undefined, expected: string): bo
   return crypto.timingSafeEqual(providedHash, expectedHash);
 }
 
+export function parsePositiveInt(raw: string | undefined, fallback: number, name: string): number {
+  if (raw === undefined || raw.trim() === '') {
+    return fallback;
+  }
+  if (!/^\d+$/.test(raw.trim())) {
+    throw new Error(`Invalid ${name}: expected positive integer, got "${raw}"`);
+  }
+  const parsed = Number.parseInt(raw.trim(), 10);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new Error(`Invalid ${name}: must be greater than 0`);
+  }
+  return parsed;
+}
+
 export class MemoryRateLimiter {
   private readonly hits = new Map<string, { count: number; resetAt: number }>();
+  private readonly maxEntries: number;
 
-  constructor(private readonly config: RateLimitConfig) {}
+  constructor(private readonly config: RateLimitConfig) {
+    if (!Number.isFinite(config.maxRequests) || config.maxRequests <= 0) {
+      throw new Error('RateLimitConfig.maxRequests must be a positive number');
+    }
+    if (!Number.isFinite(config.windowMs) || config.windowMs <= 0) {
+      throw new Error('RateLimitConfig.windowMs must be a positive number');
+    }
+    this.maxEntries = config.maxEntries ?? 10_000;
+  }
+
+  size(): number {
+    return this.hits.size;
+  }
 
   check(clientId: string, now = Date.now()): RateLimitResult {
     const entry = this.hits.get(clientId);
 
     if (!entry || now >= entry.resetAt) {
+      if (this.hits.size >= this.maxEntries && !this.hits.has(clientId)) {
+        this.prune(now);
+        if (this.hits.size >= this.maxEntries) {
+          const oldestKey = this.hits.keys().next().value;
+          if (oldestKey !== undefined) {
+            this.hits.delete(oldestKey);
+          }
+        }
+      }
       this.hits.set(clientId, { count: 1, resetAt: now + this.config.windowMs });
       return {
         allowed: true,
@@ -74,14 +111,14 @@ export function getClientIp(req: IncomingMessage): string {
   return req.socket.remoteAddress ?? 'unknown';
 }
 
-const SENSITIVE_HEADERS = new Set(['authorization', 'x-api-key', 'cookie', 'set-cookie']);
+const SENSITIVE_HEADER_RE = /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|x-csrf-token)$/i;
 
 export function redactHeaders(
   headers: IncomingMessage['headers']
 ): Record<string, string | string[] | undefined> {
   const safe: Record<string, string | string[] | undefined> = {};
   for (const [key, value] of Object.entries(headers)) {
-    safe[key] = SENSITIVE_HEADERS.has(key.toLowerCase()) ? '[REDACTED]' : value;
+    safe[key] = SENSITIVE_HEADER_RE.test(key) ? '[REDACTED]' : value;
   }
   return safe;
 }
@@ -94,7 +131,9 @@ export interface ValidatedNoteInput {
 
 const ALLOWED_SEVERITIES = new Set(['low', 'medium', 'high']);
 
-export function validateNotePayload(raw: unknown): { ok: true; data: ValidatedNoteInput } | { ok: false; error: string } {
+export function validateNotePayload(
+  raw: unknown
+): { ok: true; data: ValidatedNoteInput } | { ok: false; error: string } {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return { ok: false, error: 'Payload must be a JSON object' };
   }

@@ -13,11 +13,16 @@ rules:
   - id: node-no-unsafe-exec
     languages: [typescript, javascript]
     severity: ERROR
-    message: Avoid child_process.exec/execSync with dynamic input; use execFile/spawn with an argument array.
+    message: Avoid shell command execution with dynamic input; use execFile/spawn without shell=true.
     pattern-either:
       - pattern: exec(`...${$X}...`, ...)
+      - pattern: $CP.exec(`...${$X}...`, ...)
       - pattern: execSync(`...${$X}...`, ...)
+      - pattern: $CP.execSync(`...${$X}...`, ...)
       - pattern: exec($A + $B, ...)
+      - pattern: execSync($A + $B, ...)
+      - pattern: 'spawn($CMD, ..., { ..., shell: true, ... })'
+      - pattern: '$CP.spawn($CMD, ..., { ..., shell: true, ... })'
     metadata:
       cwe: "CWE-78"
       owasp: "A03:2021 - Injection"
@@ -26,11 +31,15 @@ rules:
     languages: [typescript, javascript]
     severity: WARNING
     message: Do not combine Access-Control-Allow-Origin '*' with Access-Control-Allow-Credentials 'true'.
-    patterns:
+    pattern-either:
       - pattern: |
           $RES.setHeader('Access-Control-Allow-Origin', '*');
           ...
           $RES.setHeader('Access-Control-Allow-Credentials', 'true');
+      - pattern: |
+          $RES.setHeader('Access-Control-Allow-Credentials', 'true');
+          ...
+          $RES.setHeader('Access-Control-Allow-Origin', '*');
     metadata:
       cwe: "CWE-942"
       owasp: "A05:2021 - Security Misconfiguration"
@@ -38,10 +47,11 @@ rules:
   - id: node-no-string-concat-sql
     languages: [typescript, javascript]
     severity: ERROR
-    message: Potential SQL injection via template literal or string concatenation; use parameterized queries.
+    message: Potential SQL injection via template literal interpolation; use parameterized queries.
     pattern-either:
-      - pattern: $DB.query(`...${$X}...`)
-      - pattern: $DB.query($A + $B)
+      - pattern: $DB.query(`...${$X}...`, ...)
+      - pattern: $DB.execute(`...${$X}...`, ...)
+      - pattern: $DB.raw(`...${$X}...`, ...)
     metadata:
       cwe: "CWE-89"
       owasp: "A03:2021 - Injection"

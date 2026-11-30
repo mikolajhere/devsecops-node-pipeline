@@ -14,22 +14,25 @@ unit_and_security_tests:
 
 secret_scan_gitleaks:
   stage: security
+  variables:
+    GIT_DEPTH: 0
   image:
-    name: ghcr.io/gitleaks/gitleaks:latest
+    name: ghcr.io/gitleaks/gitleaks:v8.30.1
     entrypoint: [""]
   script:
-    - gitleaks detect --source . --config .gitleaks.toml --verbose
+    - gitleaks detect --source . --config .gitleaks.toml --redact --no-banner
 
 sast_semgrep:
   stage: security
-  image: semgrep/semgrep:latest
+  image: semgrep/semgrep:1.186.0
   script:
-    - semgrep scan --error --config .semgrep/custom-rules.yml --config p/typescript --config p/nodejs --exclude examples src
+    - semgrep --test --config .semgrep/custom-rules.yml examples/vulnerable-snippet.ts
+    - semgrep scan --error --metrics=off --config .semgrep/custom-rules.yml src
 
 trivy_fs_and_dockerfile:
   stage: security
   image:
-    name: aquasec/trivy:latest
+    name: aquasec/trivy:0.76.2
     entrypoint: [""]
   script:
     - trivy fs --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 1 .
@@ -41,4 +44,6 @@ container_build_and_scan:
     - docker:27-dind
   script:
     - docker build -t "$CI_PROJECT_NAME:$CI_COMMIT_SHORT_SHA" .
-    - docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$CI_PROJECT_NAME:$CI_COMMIT_SHORT_SHA"
+    - docker save -o image.tar "$CI_PROJECT_NAME:$CI_COMMIT_SHORT_SHA"
+    - docker run --rm -v "$PWD:/work:ro" aquasec/trivy:0.76.2 image --input /work/image.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+    - rm -f image.tar

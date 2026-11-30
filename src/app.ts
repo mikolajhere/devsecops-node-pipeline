@@ -7,13 +7,15 @@ import {
   validateNotePayload,
   verifyApiKey,
 } from './security.js';
-import { NoteStore } from './store.js';
+import { NoteStore, StoreLimitError } from './store.js';
 
 export interface AppConfig {
   apiKey: string;
   maxBodyBytes?: number;
+  maxNotes?: number;
   rateLimitMax?: number;
   rateLimitWindowMs?: number;
+  rateLimitMaxEntries?: number;
   logger?: (entry: Record<string, unknown>) => void;
 }
 
@@ -23,7 +25,6 @@ class InvalidJsonError extends Error {}
 function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<unknown> {
   const declaredLength = Number.parseInt(req.headers['content-length'] ?? '', 10);
   if (!Number.isNaN(declaredLength) && declaredLength > maxBytes) {
-    req.resume();
     return Promise.reject(new PayloadTooLargeError('Request body too large'));
   }
 
@@ -37,7 +38,7 @@ function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<unknown> 
       totalBytes += chunk.length;
       if (totalBytes > maxBytes) {
         settled = true;
-        req.resume();
+        req.pause();
         reject(new PayloadTooLargeError('Request body too large'));
         return;
       }
@@ -67,20 +68,45 @@ function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<unknown> 
   });
 }
 
-function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
+function sendJson(res: ServerResponse, statusCode: number, payload: unknown, close = false): void {
+  if (res.writableEnded) return;
   const body = JSON.stringify(payload);
   res.statusCode = statusCode;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Content-Length', Buffer.byteLength(body));
+  if (close) {
+    res.setHeader('Connection', 'close');
+  }
   res.end(body);
+}
+
+function parseSafeRequestUrl(rawUrl: string | undefined): URL | null {
+  const candidate = rawUrl ?? '/';
+  if (!candidate.startsWith('/') || candidate.startsWith('//')) {
+    return null;
+  }
+  try {
+    return new URL(candidate, 'http://localhost');
+  } catch {
+    return null;
+  }
+}
+
+function isJsonContentType(header: string | undefined): boolean {
+  if (!header) return false;
+  const mediaType = header.split(';', 1)[0]?.trim().toLowerCase();
+  return mediaType === 'application/json';
 }
 
 export function createApp(config: AppConfig): http.Server {
   const maxBodyBytes = config.maxBodyBytes ?? 16 * 1024;
-  const store = new NoteStore();
+  const store = new NoteStore(config.maxNotes ?? 1000);
   const limiter = new MemoryRateLimiter({
     maxRequests: config.rateLimitMax ?? 60,
     windowMs: config.rateLimitWindowMs ?? 60_000,
+    ...(config.rateLimitMaxEntries !== undefined
+      ? { maxEntries: config.rateLimitMaxEntries }
+      : {}),
   });
   const log =
     config.logger ??
@@ -88,11 +114,21 @@ export function createApp(config: AppConfig): http.Server {
       process.stdout.write(`${JSON.stringify(entry)}\n`);
     });
 
-  return http.createServer(async (req, res) => {
+  return http.createServer((req, res) => {
+    void handleRequest(req, res).catch(() => {
+      sendJson(res, 500, { error: 'Internal server error' }, true);
+    });
+  });
+
+  async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     applySecurityHeaders(res);
 
     const method = req.method ?? 'GET';
-    const url = new URL(req.url ?? '/', 'http://localhost');
+    const url = parseSafeRequestUrl(req.url);
+    if (!url) {
+      sendJson(res, 400, { error: 'Invalid request URL' });
+      return;
+    }
     const clientIp = getClientIp(req);
 
     if (method === 'GET' && url.pathname === '/health') {
@@ -131,13 +167,18 @@ export function createApp(config: AppConfig): http.Server {
       }
 
       if (method === 'GET') {
-        sendJson(res, 200, { items: store.list() });
+        const limitParam = Number.parseInt(url.searchParams.get('limit') ?? '50', 10);
+        const offsetParam = Number.parseInt(url.searchParams.get('offset') ?? '0', 10);
+        const page = store.list(
+          Number.isNaN(limitParam) ? 50 : limitParam,
+          Number.isNaN(offsetParam) ? 0 : offsetParam
+        );
+        sendJson(res, 200, page);
         return;
       }
 
       if (method === 'POST') {
-        const contentType = req.headers['content-type'] ?? '';
-        if (!contentType.toLowerCase().includes('application/json')) {
+        if (!isJsonContentType(req.headers['content-type'])) {
           sendJson(res, 415, { error: 'Content-Type must be application/json' });
           return;
         }
@@ -159,11 +200,16 @@ export function createApp(config: AppConfig): http.Server {
           sendJson(res, 201, created);
         } catch (err) {
           if (err instanceof PayloadTooLargeError) {
-            sendJson(res, 413, { error: 'Request body too large' });
+            sendJson(res, 413, { error: 'Request body too large' }, true);
+            res.once('finish', () => req.destroy());
             return;
           }
           if (err instanceof InvalidJsonError) {
             sendJson(res, 400, { error: err.message });
+            return;
+          }
+          if (err instanceof StoreLimitError) {
+            sendJson(res, 507, { error: err.message });
             return;
           }
           sendJson(res, 500, { error: 'Internal server error' });
@@ -171,10 +217,11 @@ export function createApp(config: AppConfig): http.Server {
         return;
       }
 
+      res.setHeader('Allow', 'GET, POST');
       sendJson(res, 405, { error: 'Method not allowed' });
       return;
     }
 
     sendJson(res, 404, { error: 'Not found' });
-  });
+  }
 }
